@@ -44,6 +44,8 @@ type BrowseNode struct {
 	Role             string `json:"role,omitempty"`
 	ContentType      string `json:"contentType,omitempty"`
 	ByteSizeEstimate int    `json:"byteSizeEstimate,omitempty"`
+	LibraryEntry     *bool  `json:"libraryEntry,omitempty"`
+	Acquisition      string `json:"acquisition,omitempty"`
 	Downloadable     *bool  `json:"downloadable,omitempty"`
 }
 
@@ -181,7 +183,8 @@ func sampleToUnitNode(entry sampleEntry) BrowseNode {
 		Role:             entry.doc.Role,
 		ContentType:      "application/vnd.longmorse.doc+json",
 		ByteSizeEstimate: len(entry.encodedJSON),
-		Downloadable:     boolPtr(true),
+		LibraryEntry:     boolPtr(true),
+		Acquisition:      "download",
 	}
 }
 
@@ -199,12 +202,12 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 					nodes = append(nodes, BrowseNode{
 						ID:           entry.groupID,
 						Kind:         "group",
-						Title:        entry.workTitle,
+						Title:        "Classic Poetry",
 						Subtitle:     "2 classic poems · <AA> verse practice",
-						WorkID:       entry.workID,
-						WorkTitle:    entry.workTitle,
+						WorkID:       "classic-poetry",
+						WorkTitle:    "Classic Poetry",
 						Language:     "en",
-						Downloadable: boolPtr(false),
+						LibraryEntry: boolPtr(false),
 					})
 				}
 				continue

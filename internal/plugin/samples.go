@@ -113,8 +113,8 @@ func buildSamples() []sampleEntry {
 			},
 		},
 		{
-			workID:    "classic-poetry",
-			workTitle: "Classic Poetry",
+			workID:    "ozymandias",
+			workTitle: "Ozymandias",
 			groupID:   "classic-poetry",
 			subtitle:  "Percy Bysshe Shelley (1818) · Verse",
 			doc: LongMorseDocument{
@@ -154,8 +154,8 @@ func buildSamples() []sampleEntry {
 			},
 		},
 		{
-			workID:    "classic-poetry",
-			workTitle: "Classic Poetry",
+			workID:    "the-road-not-taken",
+			workTitle: "The Road Not Taken",
 			groupID:   "classic-poetry",
 			subtitle:  "Robert Frost (1916) · Verse",
 			doc: LongMorseDocument{

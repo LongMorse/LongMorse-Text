@@ -87,6 +87,17 @@ func TestBrowseSearchAndContent(t *testing.T) {
 	if len(root.Nodes) < 4 || root.Nodes[0].Language != "es" {
 		t.Fatalf("expected Spanish work prioritized first, got %+v", root.Nodes)
 	}
+	for _, n := range root.Nodes {
+		if n.ID == "classic-poetry" {
+			if n.Kind != "group" || n.LibraryEntry == nil || *n.LibraryEntry || n.Title != "Classic Poetry" {
+				t.Fatalf("unexpected classic-poetry browse folder node: %+v", n)
+			}
+			continue
+		}
+		if n.Kind == "unit" && (n.LibraryEntry == nil || !*n.LibraryEntry || n.Acquisition != "download") {
+			t.Fatalf("expected standalone unit %s to have libraryEntry=true & acquisition=download, got %+v", n.ID, n)
+		}
+	}
 
 	groupRec := httptest.NewRecorder()
 	srv.ServeHTTP(groupRec, httptest.NewRequest(http.MethodGet, "/v1/browse?node=classic-poetry", nil))
@@ -99,6 +110,14 @@ func TestBrowseSearchAndContent(t *testing.T) {
 	}
 	if len(group.Nodes) != 2 {
 		t.Fatalf("expected 2 classic poems, got %d", len(group.Nodes))
+	}
+	if group.Nodes[0].WorkID == group.Nodes[1].WorkID {
+		t.Fatalf("expected distinct workIds for standalone poems, both got %q", group.Nodes[0].WorkID)
+	}
+	for _, poem := range group.Nodes {
+		if poem.LibraryEntry == nil || !*poem.LibraryEntry || poem.Acquisition != "download" {
+			t.Fatalf("poem %s missing libraryEntry=true / acquisition=download: %+v", poem.ID, poem)
+		}
 	}
 
 	searchRec := httptest.NewRecorder()

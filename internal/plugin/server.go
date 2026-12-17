@@ -116,7 +116,7 @@ func NewServer() *Server {
 		samples:      samples,
 		byUnitID:     byUnitID,
 		manifestJSON: manifestJSON,
-		manifestETag: fmt.Sprintf(`"longmorse-text-0.1.0-%s"`, workerSHA256[:12]),
+		manifestETag: fmt.Sprintf(`"%s-0.1.0-%s"`, PluginID, workerSHA256[:12]),
 	}
 }
 

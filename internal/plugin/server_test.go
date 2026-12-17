@@ -27,13 +27,16 @@ func TestHealthzAndManifest(t *testing.T) {
 		t.Fatalf("/v1/manifest = %d, want 200", manRec.Code)
 	}
 	etag := manRec.Header().Get("ETag")
-	if etag == "" {
-		t.Fatal("missing ETag on /v1/manifest")
+	if etag == "" || !strings.HasPrefix(etag, `"text-`) {
+		t.Fatalf("unexpected or missing ETag on /v1/manifest: %q", etag)
 	}
 
 	var manifest plugin.PluginManifest
 	if err := json.Unmarshal(manRec.Body.Bytes(), &manifest); err != nil {
 		t.Fatalf("decode manifest: %v", err)
+	}
+	if plugin.PluginID != "text" {
+		t.Fatalf("plugin.PluginID = %q, want %q", plugin.PluginID, "text")
 	}
 	if manifest.ID != plugin.PluginID || !manifest.Capabilities.Browse || !manifest.Capabilities.Search {
 		t.Fatalf("unexpected manifest: %+v", manifest)
@@ -57,6 +60,9 @@ func TestHealthzAndManifest(t *testing.T) {
 	}
 	if ct := workerRec.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
 		t.Fatalf("unexpected worker Content-Type: %q", ct)
+	}
+	if !strings.Contains(workerRec.Body.String(), `const PLUGIN_ID = "text";`) {
+		t.Fatalf("worker script missing normalized PLUGIN_ID constant")
 	}
 	sum := sha256.Sum256(workerRec.Body.Bytes())
 	if got := hex.EncodeToString(sum[:]); got != manifest.ClientPlugin.SHA256 {

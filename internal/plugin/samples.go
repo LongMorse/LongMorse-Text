@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-const PluginID = "longmorse-text"
+const PluginID = "text"
 
 type DocumentRun struct {
 	Kind           string `json:"kind"`

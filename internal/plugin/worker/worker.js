@@ -2,7 +2,7 @@
 // Parses local `.txt` files or streamed plain-text payloads into LongMorseDocument units
 // with strict 1-in-flight emitDocument/emitAck backpressure.
 
-const PLUGIN_ID = "longmorse-text";
+const PLUGIN_ID = "text";
 const PARSER_VERSION = 1;
 const SCHEMA_VERSION = 1;
 const MAX_UNIT_WORDS = 4000;

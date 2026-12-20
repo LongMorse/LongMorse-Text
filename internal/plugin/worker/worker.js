@@ -1,12 +1,17 @@
 // Isolated Web Worker for LongMorse-Text (zero DOM access, zero external imports).
-// Parses local `.txt` files or streamed plain-text payloads into LongMorseDocument units
-// with strict 1-in-flight emitDocument/emitAck backpressure.
+// Parses local `.txt` and `.md` files or streamed plain-text payloads into
+// LongMorseDocument units with strict 1-in-flight emitDocument/emitAck backpressure.
 
 const PLUGIN_ID = "text";
 const PARSER_VERSION = 1;
 const SCHEMA_VERSION = 1;
 const MAX_UNIT_WORDS = 4000;
 const PROSIGN_PATTERN = /<([A-Z0-9]{2,8})>/g;
+const SUPPORTED_EXTENSIONS = new Set([".txt", ".md"]);
+const FENCE_RE = /^\s*(```|~~~)/;
+const HR_RE = /^\s*([-*_])(?:\s*\1){2,}\s*$/;
+const ATX_HEADING_RE = /^(#{1,6})\s+(.+?)\s*#*$/;
+const LIST_ITEM_RE = /^\s*(?:[-*+]|\d+[.)])\s+(.+)$/;
 
 let activeCancelImportId = null;
 const pendingAcks = new Map();
@@ -17,8 +22,16 @@ function countWords(text) {
   return trimmed.split(/\s+/).length;
 }
 
-function stripTxtExtension(name) {
-  return name.replace(/\.txt$/i, "") || "Imported Text";
+function stripExtension(name) {
+  return name.replace(/\.(?:txt|md)$/i, "") || "Imported Text";
+}
+
+function resolveFileExtension(name, explicitExt) {
+  if (explicitExt) {
+    return explicitExt.toLowerCase();
+  }
+  const m = (name || "").toLowerCase().match(/\.[^./\\]+$/);
+  return m ? m[0] : ".txt";
 }
 
 function parseInlineRuns(paragraphText) {
@@ -64,6 +77,200 @@ export function splitParagraphBlocks(rawText) {
   return blocks;
 }
 
+export function stripMarkdownInline(text) {
+  const escaped = [];
+  let out = text
+    // Stash backslash-escaped punctuation so emphasis/link regexes ignore them.
+    .replace(/\\([\\`*_{}[\]()#+\-.!])/g, (_, ch) => {
+      escaped.push(ch);
+      return `\u0000ESC${escaped.length - 1}\u0000`;
+    })
+    // Images & links -> readable label text.
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    // Reference-style links: [label][ref] -> label.
+    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
+    // Inline code backticks.
+    .replace(/`+([^`]+)`+/g, "$1")
+    // Bold / italic / strikethrough delimiters without eating snake_case underscores.
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/__(.+?)__/g, "$1")
+    .replace(/~~(.+?)~~/g, "$1")
+    .replace(/\*([^*\n]+)\*/g, "$1")
+    .replace(/(^|[^\w])_([^_\n]+)_(?=[^\w]|$)/g, "$1$2")
+    .replace(/\u0000ESC(\d+)\u0000/g, (_, idx) => escaped[Number(idx)] ?? "");
+  return out.replace(/[ \t]+/g, " ").trim();
+}
+
+export function markdownLinesToBlocks(lines) {
+  const blocks = [];
+  let paraLines = [];
+  let activeFence = null;
+
+  const flushParagraph = () => {
+    if (paraLines.length === 0) return;
+    const joined = stripMarkdownInline(paraLines.join(" "));
+    paraLines = [];
+    if (!joined) return;
+    blocks.push({
+      kind: "prose",
+      runs: parseInlineRuns(joined),
+      wordCount: countWords(joined),
+    });
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    const fenceMatch = rawLine.match(FENCE_RE);
+    if (fenceMatch) {
+      const fenceChar = fenceMatch[1][0];
+      if (!activeFence) {
+        flushParagraph();
+        activeFence = fenceChar;
+      } else if (fenceChar === activeFence) {
+        activeFence = null;
+      }
+      continue;
+    }
+
+    if (activeFence) {
+      if (trimmed) {
+        blocks.push({
+          kind: "prose",
+          runs: parseInlineRuns(trimmed),
+          wordCount: countWords(trimmed),
+        });
+      }
+      continue;
+    }
+
+    if (!trimmed) {
+      flushParagraph();
+      continue;
+    }
+
+    if (HR_RE.test(rawLine)) {
+      flushParagraph();
+      if (blocks.length > 0) {
+        blocks.push({ kind: "divider", runs: [], wordCount: 0 });
+      }
+      continue;
+    }
+
+    const line = rawLine.replace(/^\s*>\s?/, "");
+    const headingMatch = line.match(ATX_HEADING_RE);
+    if (headingMatch) {
+      flushParagraph();
+      const titleText = stripMarkdownInline(headingMatch[2]);
+      if (titleText) {
+        blocks.push({
+          kind: "heading",
+          headingLevel: headingMatch[1].length,
+          runs: parseInlineRuns(titleText),
+          wordCount: countWords(titleText),
+        });
+      }
+      continue;
+    }
+
+    const listMatch = line.match(LIST_ITEM_RE);
+    if (listMatch) {
+      flushParagraph();
+      const itemText = stripMarkdownInline(listMatch[1]);
+      if (itemText) {
+        blocks.push({
+          kind: "prose",
+          runs: parseInlineRuns(itemText),
+          wordCount: countWords(itemText),
+        });
+      }
+      continue;
+    }
+
+    paraLines.push(line.trim());
+  }
+
+  flushParagraph();
+  return blocks;
+}
+
+function splitMarkdownChapters(lines) {
+  const sections = [];
+  let currentTitle = null;
+  let currentLines = [];
+  let activeFence = null;
+  let h1Count = 0;
+
+  for (const rawLine of lines) {
+    const fenceMatch = rawLine.match(FENCE_RE);
+    if (fenceMatch) {
+      const fenceChar = fenceMatch[1][0];
+      if (!activeFence) {
+        activeFence = fenceChar;
+      } else if (fenceChar === activeFence) {
+        activeFence = null;
+      }
+      currentLines.push(rawLine);
+      continue;
+    }
+
+    if (!activeFence) {
+      const headingMatch = rawLine.match(ATX_HEADING_RE);
+      if (headingMatch && headingMatch[1].length === 1) {
+        h1Count += 1;
+        if (currentTitle !== null || currentLines.some((l) => l.trim() !== "")) {
+          sections.push({ title: currentTitle, lines: currentLines });
+        }
+        currentTitle = stripMarkdownInline(headingMatch[2]);
+        currentLines = [];
+        continue;
+      }
+    }
+
+    currentLines.push(rawLine);
+  }
+
+  if (currentTitle !== null || currentLines.some((l) => l.trim() !== "")) {
+    sections.push({ title: currentTitle, lines: currentLines });
+  }
+
+  return { h1Count, sections };
+}
+
+function buildChunks(blocks) {
+  const chunks = [];
+  let current = [];
+  let currentWords = 0;
+
+  for (const block of blocks) {
+    if (current.length > 0 && currentWords + block.wordCount > MAX_UNIT_WORDS) {
+      chunks.push(current);
+      current = [];
+      currentWords = 0;
+    }
+    current.push(block);
+    currentWords += block.wordCount;
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks;
+}
+
+function toDocBlocks(chunk) {
+  return chunk.map((b, bi) => {
+    const block = {
+      blockId: `b-${String(bi + 1).padStart(4, "0")}`,
+      kind: b.kind || "prose",
+      runs: b.runs,
+    };
+    if (b.kind === "heading" && b.headingLevel) {
+      block.headingLevel = b.headingLevel;
+    }
+    return block;
+  });
+}
+
 export function partitionBlocksIntoUnits(blocks, baseTitle, baseUnitId, language) {
   if (blocks.length === 0) {
     return [
@@ -82,23 +289,7 @@ export function partitionBlocksIntoUnits(blocks, baseTitle, baseUnitId, language
     ];
   }
 
-  const chunks = [];
-  let current = [];
-  let currentWords = 0;
-
-  for (const block of blocks) {
-    if (current.length > 0 && currentWords + block.wordCount > MAX_UNIT_WORDS) {
-      chunks.push(current);
-      current = [];
-      currentWords = 0;
-    }
-    current.push(block);
-    currentWords += block.wordCount;
-  }
-  if (current.length > 0) {
-    chunks.push(current);
-  }
-
+  const chunks = buildChunks(blocks);
   const totalParts = chunks.length;
   return chunks.map((chunk, idx) => {
     const partNum = idx + 1;
@@ -114,14 +305,59 @@ export function partitionBlocksIntoUnits(blocks, baseTitle, baseUnitId, language
       header: {
         display: title,
       },
-      blocks: chunk.map((b, bi) => ({
-        blockId: `b-${String(bi + 1).padStart(4, "0")}`,
-        kind: "prose",
-        runs: b.runs,
-      })),
+      blocks: toDocBlocks(chunk),
       warnings: [],
     };
   });
+}
+
+export function parseMarkdownUnits(rawText, workTitle, workId, language) {
+  const normalized = rawText.replace(/\r\n?/g, "\n");
+  if (!normalized.trim()) {
+    return partitionBlocksIntoUnits([], workTitle, workId, language);
+  }
+  const lines = normalized.split("\n");
+  const { h1Count, sections } = splitMarkdownChapters(lines);
+  if (h1Count < 2) {
+    const blocks = markdownLinesToBlocks(lines);
+    return partitionBlocksIntoUnits(blocks, workTitle, workId, language);
+  }
+
+  const docs = [];
+  let chapterNum = 0;
+  for (const section of sections) {
+    const blocks = markdownLinesToBlocks(section.lines);
+    const sectionTitle = section.title || workTitle;
+    if (blocks.length === 0 && !section.title) {
+      continue;
+    }
+    chapterNum += 1;
+    const effectiveBlocks =
+      blocks.length > 0
+        ? blocks
+        : [{ kind: "prose", runs: parseInlineRuns(sectionTitle), wordCount: countWords(sectionTitle) }];
+    const chunks = buildChunks(effectiveBlocks);
+    const totalParts = chunks.length;
+    chunks.forEach((chunk, idx) => {
+      const partNum = idx + 1;
+      const unitId =
+        totalParts > 1 ? `${workId}/ch-${chapterNum}-part-${partNum}` : `${workId}/ch-${chapterNum}`;
+      const title = totalParts > 1 ? `${sectionTitle} (Part ${partNum}/${totalParts})` : sectionTitle;
+      docs.push({
+        schemaVersion: SCHEMA_VERSION,
+        pluginId: PLUGIN_ID,
+        unitId,
+        parserVersion: PARSER_VERSION,
+        language,
+        title,
+        role: "bodymatter",
+        header: { display: title },
+        blocks: toDocBlocks(chunk),
+        warnings: [],
+      });
+    });
+  }
+  return docs.length > 0 ? docs : partitionBlocksIntoUnits([], workTitle, workId, language);
 }
 
 function waitForEmitAck(importId, unitId) {
@@ -154,27 +390,31 @@ async function handleImport(msg, postFn) {
   const language = msg.metadata?.language || "en";
   let rawText = "";
   let workTitle = msg.metadata?.workTitle || "Imported Text";
-  let workId = msg.metadata?.workId || `local:${importId}`;
+  const workId = msg.metadata?.workId || `local:${importId}`;
+  let ext = ".txt";
 
   try {
     if (msg.type === "parseLocalFile") {
-      if (msg.extension && msg.extension.toLowerCase() !== ".txt") {
+      ext = resolveFileExtension(msg.file?.name, msg.extension);
+      if (!SUPPORTED_EXTENSIONS.has(ext)) {
         postFn({
           type: "parseError",
           importId,
           code: "invalid_format",
-          message: `Unsupported file extension ${msg.extension}`,
+          message: `Unsupported file extension ${msg.extension || ext}`,
         });
         return;
       }
-      workTitle = stripTxtExtension(msg.file.name || workTitle);
+      workTitle = stripExtension(msg.file.name || workTitle);
       rawText = await msg.file.text();
     } else if (msg.type === "parseStream") {
       rawText = new TextDecoder("utf-8", { fatal: false }).decode(msg.buffer);
     }
 
-    const blocks = splitParagraphBlocks(rawText);
-    const docs = partitionBlocksIntoUnits(blocks, workTitle, workId, language);
+    const docs =
+      ext === ".md"
+        ? parseMarkdownUnits(rawText, workTitle, workId, language)
+        : partitionBlocksIntoUnits(splitParagraphBlocks(rawText), workTitle, workId, language);
     const unitNodes = [];
 
     for (const doc of docs) {

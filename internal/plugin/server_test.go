@@ -41,6 +41,11 @@ func TestHealthzAndManifest(t *testing.T) {
 	if manifest.ID != plugin.PluginID || !manifest.Capabilities.Browse || !manifest.Capabilities.Search {
 		t.Fatalf("unexpected manifest: %+v", manifest)
 	}
+	if len(manifest.Capabilities.LocalExtensions) != 2 ||
+		manifest.Capabilities.LocalExtensions[0] != ".txt" ||
+		manifest.Capabilities.LocalExtensions[1] != ".md" {
+		t.Fatalf("unexpected localExtensions: %v", manifest.Capabilities.LocalExtensions)
+	}
 	if manifest.ClientPlugin == nil || manifest.ClientPlugin.Entry != "/v1/client/worker.js" {
 		t.Fatalf("unexpected clientPlugin: %+v", manifest.ClientPlugin)
 	}

@@ -79,7 +79,7 @@ func NewServer() *Server {
 		Capabilities: ManifestCapabilities{
 			Browse:          true,
 			Search:          true,
-			LocalExtensions: []string{".txt"},
+			LocalExtensions: []string{".txt", ".md"},
 			UserCleanup:     false,
 		},
 		SettingsSchema: map[string]any{

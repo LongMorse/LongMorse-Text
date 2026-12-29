@@ -29,3 +29,14 @@ hygiene:
 		echo "$$bad"; \
 		exit 1; \
 	fi
+	@python3 -c 'import re, sys; \
+		cf = open("Containerfile").read(); \
+		go_cf = re.search(r"FROM\s+\S*golang:(\d+\.\d+)", cf); \
+		assert go_cf, "Missing golang FROM line in Containerfile"; \
+		expected = go_cf.group(1); \
+		errs = []; \
+		[errs.append(f"{f}: go-version={v} != Containerfile {expected}") \
+		 for f in (".github/workflows/ci.yml", ".github/workflows/release.yml") \
+		 for v in re.findall(r"go-version:\s*\"?(\d+\.\d+)\"?", open(f).read()) if v != expected]; \
+		errs and (print("\n".join(errs), file=sys.stderr), sys.exit(1)); \
+		print("Toolchain versions aligned: go=%s" % expected)'

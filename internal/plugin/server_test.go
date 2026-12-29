@@ -15,14 +15,40 @@ import (
 func TestHealthzAndManifest(t *testing.T) {
 	srv := plugin.NewServer()
 
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/healthz", nil))
+	rec := doRequest(srv, http.MethodGet, "/v1/healthz", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("/v1/healthz = %d, want 200", rec.Code)
 	}
 
-	manRec := httptest.NewRecorder()
-	srv.ServeHTTP(manRec, httptest.NewRequest(http.MethodGet, "/v1/manifest", nil))
+	manifest, etag := assertManifest(t, srv)
+
+	condRec := doRequest(srv, http.MethodGet, "/v1/manifest", map[string]string{"If-None-Match": etag})
+	if condRec.Code != http.StatusNotModified {
+		t.Fatalf("conditional /v1/manifest = %d, want 304", condRec.Code)
+	}
+
+	assertWorkerScript(t, srv, manifest.ClientPlugin.SHA256)
+
+	missingWorker := doRequest(srv, http.MethodGet, "/v1/client/missing.js", nil)
+	if missingWorker.Code != http.StatusNotFound {
+		t.Fatalf("missing worker = %d, want 404", missingWorker.Code)
+	}
+}
+
+func doRequest(srv *plugin.Server, method, target string, headers map[string]string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, target, nil)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	return rec
+}
+
+func assertManifest(t *testing.T, srv *plugin.Server) (plugin.PluginManifest, string) {
+	t.Helper()
+
+	manRec := doRequest(srv, http.MethodGet, "/v1/manifest", nil)
 	if manRec.Code != http.StatusOK {
 		t.Fatalf("/v1/manifest = %d, want 200", manRec.Code)
 	}
@@ -49,17 +75,13 @@ func TestHealthzAndManifest(t *testing.T) {
 	if manifest.ClientPlugin == nil || manifest.ClientPlugin.Entry != "/v1/client/worker.js" {
 		t.Fatalf("unexpected clientPlugin: %+v", manifest.ClientPlugin)
 	}
+	return manifest, etag
+}
 
-	condReq := httptest.NewRequest(http.MethodGet, "/v1/manifest", nil)
-	condReq.Header.Set("If-None-Match", etag)
-	condRec := httptest.NewRecorder()
-	srv.ServeHTTP(condRec, condReq)
-	if condRec.Code != http.StatusNotModified {
-		t.Fatalf("conditional /v1/manifest = %d, want 304", condRec.Code)
-	}
+func assertWorkerScript(t *testing.T, srv *plugin.Server, wantSHA256 string) {
+	t.Helper()
 
-	workerRec := httptest.NewRecorder()
-	srv.ServeHTTP(workerRec, httptest.NewRequest(http.MethodGet, "/v1/client/worker.js", nil))
+	workerRec := doRequest(srv, http.MethodGet, "/v1/client/worker.js", nil)
 	if workerRec.Code != http.StatusOK {
 		t.Fatalf("/v1/client/worker.js = %d, want 200", workerRec.Code)
 	}
@@ -70,31 +92,52 @@ func TestHealthzAndManifest(t *testing.T) {
 		t.Fatalf("worker script missing normalized PLUGIN_ID constant")
 	}
 	sum := sha256.Sum256(workerRec.Body.Bytes())
-	if got := hex.EncodeToString(sum[:]); got != manifest.ClientPlugin.SHA256 {
-		t.Fatalf("worker sha256 = %s, want %s", got, manifest.ClientPlugin.SHA256)
-	}
-
-	missingWorker := httptest.NewRecorder()
-	srv.ServeHTTP(missingWorker, httptest.NewRequest(http.MethodGet, "/v1/client/missing.js", nil))
-	if missingWorker.Code != http.StatusNotFound {
-		t.Fatalf("missing worker = %d, want 404", missingWorker.Code)
+	if got := hex.EncodeToString(sum[:]); got != wantSHA256 {
+		t.Fatalf("worker sha256 = %s, want %s", got, wantSHA256)
 	}
 }
 
 func TestBrowseSearchAndContent(t *testing.T) {
 	srv := plugin.NewServer()
 
-	rootReq := httptest.NewRequest(http.MethodGet, "/v1/browse", nil)
-	rootReq.Header.Set("X-LongMorse-Language", "es-ES")
-	rootRec := httptest.NewRecorder()
-	srv.ServeHTTP(rootRec, rootReq)
-	if rootRec.Code != http.StatusOK {
-		t.Fatalf("/v1/browse = %d, want 200", rootRec.Code)
+	assertRootBrowse(t, srv)
+	assertClassicPoetryGroup(t, srv)
+	assertSearchOzymandias(t, srv)
+
+	for _, unitID := range []string{
+		"en/gettysburg-address",
+		"en/poetry/ozymandias",
+		"en/poetry/the-road-not-taken",
+		"en/cw-practice",
+		"es/becquer-rima-53",
+	} {
+		assertUnitContent(t, srv, unitID)
 	}
-	var root plugin.BrowseResponse
-	if err := json.Unmarshal(rootRec.Body.Bytes(), &root); err != nil {
-		t.Fatalf("decode root browse: %v", err)
+
+	notFound := doRequest(srv, http.MethodGet, "/v1/content/does-not-exist", nil)
+	if notFound.Code != http.StatusNotFound {
+		t.Fatalf("missing content = %d, want 404", notFound.Code)
 	}
+}
+
+func getBrowse(t *testing.T, srv *plugin.Server, target string, headers map[string]string, label string) plugin.BrowseResponse {
+	t.Helper()
+
+	rec := doRequest(srv, http.MethodGet, target, headers)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%s = %d, want 200", target, rec.Code)
+	}
+	var resp plugin.BrowseResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode %s: %v", label, err)
+	}
+	return resp
+}
+
+func assertRootBrowse(t *testing.T, srv *plugin.Server) {
+	t.Helper()
+
+	root := getBrowse(t, srv, "/v1/browse", map[string]string{"X-LongMorse-Language": "es-ES"}, "root browse")
 	if len(root.Nodes) < 4 || root.Nodes[0].Language != "es" {
 		t.Fatalf("expected Spanish work prioritized first, got %+v", root.Nodes)
 	}
@@ -109,16 +152,12 @@ func TestBrowseSearchAndContent(t *testing.T) {
 			t.Fatalf("expected standalone unit %s to have libraryEntry=true & acquisition=download, got %+v", n.ID, n)
 		}
 	}
+}
 
-	groupRec := httptest.NewRecorder()
-	srv.ServeHTTP(groupRec, httptest.NewRequest(http.MethodGet, "/v1/browse?node=classic-poetry", nil))
-	if groupRec.Code != http.StatusOK {
-		t.Fatalf("/v1/browse?node=classic-poetry = %d, want 200", groupRec.Code)
-	}
-	var group plugin.BrowseResponse
-	if err := json.Unmarshal(groupRec.Body.Bytes(), &group); err != nil {
-		t.Fatalf("decode group browse: %v", err)
-	}
+func assertClassicPoetryGroup(t *testing.T, srv *plugin.Server) {
+	t.Helper()
+
+	group := getBrowse(t, srv, "/v1/browse?node=classic-poetry", nil, "group browse")
 	if len(group.Nodes) != 2 {
 		t.Fatalf("expected 2 classic poems, got %d", len(group.Nodes))
 	}
@@ -130,53 +169,38 @@ func TestBrowseSearchAndContent(t *testing.T) {
 			t.Fatalf("poem %s missing libraryEntry=true / acquisition=download: %+v", poem.ID, poem)
 		}
 	}
+}
 
-	searchRec := httptest.NewRecorder()
-	srv.ServeHTTP(searchRec, httptest.NewRequest(http.MethodGet, "/v1/search?q=ozymandias", nil))
-	if searchRec.Code != http.StatusOK {
-		t.Fatalf("/v1/search = %d, want 200", searchRec.Code)
-	}
-	var search plugin.BrowseResponse
-	if err := json.Unmarshal(searchRec.Body.Bytes(), &search); err != nil {
-		t.Fatalf("decode search: %v", err)
-	}
+func assertSearchOzymandias(t *testing.T, srv *plugin.Server) {
+	t.Helper()
+
+	search := getBrowse(t, srv, "/v1/search?q=ozymandias", nil, "search")
 	if len(search.Nodes) != 1 || search.Nodes[0].ID != "en/poetry/ozymandias" {
 		t.Fatalf("unexpected search result: %+v", search.Nodes)
 	}
+}
 
-	for _, unitID := range []string{
-		"en/gettysburg-address",
-		"en/poetry/ozymandias",
-		"en/poetry/the-road-not-taken",
-		"en/cw-practice",
-		"es/becquer-rima-53",
-	} {
-		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/content/"+unitID, nil))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("/v1/content/%s = %d, want 200", unitID, rec.Code)
-		}
-		if ct := rec.Header().Get("Content-Type"); ct != "application/vnd.longmorse.doc+json" {
-			t.Fatalf("content-type for %s = %q", unitID, ct)
-		}
-		var doc plugin.LongMorseDocument
-		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
-			t.Fatalf("decode doc %s: %v", unitID, err)
-		}
-		if doc.Header == nil || doc.Header.AnnounceInMorse != "" {
-			t.Fatalf("doc %s unexpectedly announces title in Morse: %+v", unitID, doc.Header)
-		}
-		if strings.Contains(rec.Body.String(), "--") {
-			t.Fatalf("doc %s unexpectedly contains raw ASCII '--'", unitID)
-		}
-		if len(doc.Blocks) == 0 || doc.Blocks[0].Kind == "heading" {
-			t.Fatalf("doc %s starts with unexpected heading block: %+v", unitID, doc.Blocks)
-		}
+func assertUnitContent(t *testing.T, srv *plugin.Server, unitID string) {
+	t.Helper()
+
+	rec := doRequest(srv, http.MethodGet, "/v1/content/"+unitID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/v1/content/%s = %d, want 200", unitID, rec.Code)
 	}
-
-	notFound := httptest.NewRecorder()
-	srv.ServeHTTP(notFound, httptest.NewRequest(http.MethodGet, "/v1/content/does-not-exist", nil))
-	if notFound.Code != http.StatusNotFound {
-		t.Fatalf("missing content = %d, want 404", notFound.Code)
+	if ct := rec.Header().Get("Content-Type"); ct != "application/vnd.longmorse.doc+json" {
+		t.Fatalf("content-type for %s = %q", unitID, ct)
+	}
+	var doc plugin.LongMorseDocument
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("decode doc %s: %v", unitID, err)
+	}
+	if doc.Header == nil || doc.Header.AnnounceInMorse != "" {
+		t.Fatalf("doc %s unexpectedly announces title in Morse: %+v", unitID, doc.Header)
+	}
+	if strings.Contains(rec.Body.String(), "--") {
+		t.Fatalf("doc %s unexpectedly contains raw ASCII '--'", unitID)
+	}
+	if len(doc.Blocks) == 0 || doc.Blocks[0].Kind == "heading" {
+		t.Fatalf("doc %s starts with unexpected heading block: %+v", unitID, doc.Blocks)
 	}
 }

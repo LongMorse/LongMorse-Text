@@ -3,6 +3,7 @@ package plugin
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 )
@@ -129,9 +130,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	switch {
 	case path == "/v1/healthz":
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
+		writeBytes(w, "application/json", http.StatusOK, []byte(`{"status":"ok"}`))
 	case path == "/v1/manifest":
 		s.handleManifest(w, r)
 	case path == "/v1/browse":
@@ -141,9 +140,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/v1/content/"):
 		s.handleContent(w, strings.TrimPrefix(path, "/v1/content/"))
 	case path == "/v1/client/worker.js":
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(workerSource)
+		writeBytes(w, "application/javascript; charset=utf-8", http.StatusOK, workerSource)
 	default:
 		http.NotFound(w, r)
 	}
@@ -155,9 +152,7 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(s.manifestJSON)
+	writeBytes(w, "application/json", http.StatusOK, s.manifestJSON)
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -191,35 +186,12 @@ func sampleToUnitNode(entry sampleEntry) BrowseNode {
 func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	nodeID := strings.TrimSpace(r.URL.Query().Get("node"))
 	prefLang := primaryLanguage(r)
-	var nodes []BrowseNode
 
+	var nodes []BrowseNode
 	if nodeID == "" {
-		groupAdded := false
-		for _, entry := range s.samples {
-			if entry.groupID != "" {
-				if !groupAdded {
-					groupAdded = true
-					nodes = append(nodes, BrowseNode{
-						ID:           entry.groupID,
-						Kind:         "group",
-						Title:        "Classic Poetry",
-						Subtitle:     "2 classic poems · <AA> verse practice",
-						WorkID:       "classic-poetry",
-						WorkTitle:    "Classic Poetry",
-						Language:     "en",
-						LibraryEntry: boolPtr(false),
-					})
-				}
-				continue
-			}
-			nodes = append(nodes, sampleToUnitNode(entry))
-		}
+		nodes = s.rootBrowseNodes()
 	} else {
-		for _, entry := range s.samples {
-			if entry.groupID == nodeID {
-				nodes = append(nodes, sampleToUnitNode(entry))
-			}
-		}
+		nodes = s.groupBrowseNodes(nodeID)
 	}
 
 	if len(nodes) == 0 && nodeID != "" {
@@ -229,6 +201,42 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 
 	ordered := orderByLanguage(nodes, prefLang)
 	writeJSON(w, http.StatusOK, BrowseResponse{Nodes: ordered})
+}
+
+func (s *Server) rootBrowseNodes() []BrowseNode {
+	var nodes []BrowseNode
+	groupAdded := false
+	for _, entry := range s.samples {
+		if entry.groupID == "" {
+			nodes = append(nodes, sampleToUnitNode(entry))
+			continue
+		}
+		if groupAdded {
+			continue
+		}
+		groupAdded = true
+		nodes = append(nodes, BrowseNode{
+			ID:           entry.groupID,
+			Kind:         "group",
+			Title:        "Classic Poetry",
+			Subtitle:     "2 classic poems · <AA> verse practice",
+			WorkID:       "classic-poetry",
+			WorkTitle:    "Classic Poetry",
+			Language:     "en",
+			LibraryEntry: boolPtr(false),
+		})
+	}
+	return nodes
+}
+
+func (s *Server) groupBrowseNodes(nodeID string) []BrowseNode {
+	var nodes []BrowseNode
+	for _, entry := range s.samples {
+		if entry.groupID == nodeID {
+			nodes = append(nodes, sampleToUnitNode(entry))
+		}
+	}
+	return nodes
 }
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
@@ -249,9 +257,7 @@ func (s *Server) handleContent(w http.ResponseWriter, unitID string) {
 		http.NotFound(w, nil)
 		return
 	}
-	w.Header().Set("Content-Type", "application/vnd.longmorse.doc+json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(entry.encodedJSON)
+	writeBytes(w, "application/vnd.longmorse.doc+json", http.StatusOK, entry.encodedJSON)
 }
 
 func orderByLanguage(nodes []BrowseNode, prefLang string) []BrowseNode {
@@ -276,7 +282,13 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
+	writeBytes(w, "application/json", status, raw)
+}
+
+func writeBytes(w http.ResponseWriter, contentType string, status int, data []byte) {
+	w.Header().Set("Content-Type", contentType)
 	w.WriteHeader(status)
-	_, _ = w.Write(raw)
+	if _, err := w.Write(data); err != nil {
+		log.Printf("response write error: %v", err)
+	}
 }
